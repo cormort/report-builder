@@ -5,6 +5,22 @@
 
 const PX_PER_MM = 3.78;
 
+function escapeHtml(str) {
+    return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function generateId() {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+        return crypto.randomUUID();
+    }
+    return 'el-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+}
+
 // ============================================
 // ReportBuilder Class
 // ============================================
@@ -17,25 +33,66 @@ class ReportBuilder {
             fieldTypes: {},
             sel: null,
             multiSel: [],
-            cfg: {
-                size: 'a4',
-                orient: 'landscape',
-                w: 297, h: 210,
-                mode: 'single',
-                splitY: 150,
-                offX: 0, offY: 0,
-                condFormat: 'none',
-                watermark: '',
-                groupField: ''
-            },
+            cfg: this.defaultCfg(),
             bgUrl: null
         };
         this.history = [];
         this.maxHistory = 20;
         this.renderPending = false;
+        this.lastPropKey = null;
+        this.arrowDirty = false;
         this.dom = {};
         this.db = null;
         this.init();
+    }
+
+    defaultCfg() {
+        return {
+            size: 'a4',
+            orient: 'landscape',
+            w: 297, h: 210,
+            mode: 'single',
+            splitY: 150,
+            offX: 0, offY: 0,
+            condFormat: 'none',
+            watermark: '',
+            groupField: ''
+        };
+    }
+
+    getItemSize(item) {
+        if (item.type === 'table') {
+            return {
+                w: item.colW.reduce((a, b) => a + b, 0),
+                h: item.headH + item.rowH
+            };
+        }
+        return { w: item.w, h: item.h };
+    }
+
+    syncUiFromState() {
+        this.updateCanvasSize();
+        const condEl = document.getElementById('cond-format');
+        if (condEl) condEl.value = this.state.cfg.condFormat || 'none';
+        const wmEl = document.getElementById('watermark-text');
+        if (wmEl) wmEl.value = this.state.cfg.watermark || '';
+        if (this.state.data.length) {
+            if (!this.state.fields.length) this.state.fields = Object.keys(this.state.data[0]);
+            this.detectFieldTypes();
+            this.renderFields();
+            this.updateDataInfo();
+        } else {
+            this.dom.dataInfo?.classList.add('hidden');
+            this.dom.fieldList.innerHTML = '';
+            if (this.dom.groupField) {
+                this.dom.groupField.innerHTML = '<option value="">-- 選擇欄位 --</option>';
+            }
+        }
+        if (this.dom.groupField) this.dom.groupField.value = this.state.cfg.groupField || '';
+        this.lastPropKey = null;
+        this.render();
+        const sel = this.state.sel ? this.state.els.find(x => x.id === this.state.sel) : null;
+        this.renderProps(sel || null);
     }
 
     async init() {
@@ -76,6 +133,7 @@ class ReportBuilder {
 
     bindEvents() {
         document.addEventListener('keydown', (e) => this.handleKeydown(e));
+        document.addEventListener('keyup', (e) => this.handleKeyup(e));
         this.dom.canvasWrap.addEventListener('mousedown', (e) => this.handleCanvasMousedown(e));
         this.dom.canvasWrap.addEventListener('dragover', (e) => e.preventDefault());
         this.dom.canvasWrap.addEventListener('drop', (e) => this.handleCanvasDrop(e));
@@ -94,22 +152,36 @@ class ReportBuilder {
     }
 
     handleKeydown(e) {
-        if ((e.ctrlKey || e.metaKey) && e.key === 'z') { e.preventDefault(); this.undo(); return; }
-        if ((e.ctrlKey || e.metaKey) && e.key === 'a') { e.preventDefault(); this.selectAll(); return; }
-        if (e.key === 'Delete' && (this.state.sel || this.state.multiSel.length)) { this.deleteElement(); return; }
+        const target = e.target;
+        if (target && (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable)) {
+            return;
+        }
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); this.undo(); return; }
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') { e.preventDefault(); this.selectAll(); return; }
+        if (e.key === 'Delete' && (this.state.sel || this.state.multiSel.length)) { e.preventDefault(); this.deleteElement(); return; }
         if (e.key === 'Escape') { this.state.sel = null; this.state.multiSel = []; this.render(); return; }
-        if (this.state.sel && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
+        if ((this.state.sel || this.state.multiSel.length) && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
             e.preventDefault();
             const delta = e.shiftKey ? 10 : 1;
-            const items = this.state.multiSel.length ? this.state.multiSel.map(id => this.state.els.find(x => x.id === id)) : [this.state.els.find(x => x.id === this.state.sel)];
+            const ids = this.state.multiSel.length ? this.state.multiSel : [this.state.sel];
+            const items = ids.map(id => this.state.els.find(x => x.id === id)).filter(x => x && !x.locked);
+            if (!items.length) return;
             items.forEach(item => {
-                if (!item || item.locked) return;
                 if (e.key === 'ArrowLeft') item.x -= delta;
                 if (e.key === 'ArrowRight') item.x += delta;
                 if (e.key === 'ArrowUp') item.y -= delta;
                 if (e.key === 'ArrowDown') item.y += delta;
             });
+            this.arrowDirty = true;
             this.render();
+            this.syncPropCoords();
+        }
+    }
+
+    handleKeyup(e) {
+        if (this.arrowDirty && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
+            this.arrowDirty = false;
+            this.saveState();
         }
     }
 
@@ -156,54 +228,105 @@ class ReportBuilder {
         });
     }
 
+    idbRequest(request) {
+        return new Promise((resolve, reject) => {
+            request.onsuccess = () => resolve(request.result);
+            request.onerror = () => reject(request.error || new Error('IndexedDB request failed'));
+        });
+    }
+
     async saveTemplate() {
-        const name = document.getElementById('template-name').value.trim();
+        const input = document.getElementById('template-name');
+        const name = input.value.trim();
         if (!name) { alert('請輸入範本名稱'); return; }
         if (!this.db) { alert('範本庫初始化失敗'); return; }
-        const template = { name, date: new Date().toISOString(), state: JSON.stringify(this.state) };
-        const tx = this.db.transaction('templates', 'readwrite');
-        tx.objectStore('templates').add(template);
-        tx.oncomplete = () => { alert('範本已儲存'); this.loadTemplates(); document.getElementById('template-name').value = ''; };
+        try {
+            const template = { name, date: new Date().toISOString(), state: JSON.stringify(this.state) };
+            const tx = this.db.transaction('templates', 'readwrite');
+            await this.idbRequest(tx.objectStore('templates').add(template));
+            alert('範本已儲存');
+            input.value = '';
+            await this.loadTemplates();
+        } catch (err) {
+            console.error('儲存範本失敗:', err);
+            alert('範本儲存失敗');
+        }
     }
 
     async loadTemplates() {
         const list = document.getElementById('template-list');
         if (!this.db) { list.innerHTML = '<p class="hint-text">範本庫初始化失敗</p>'; return; }
-        const tx = this.db.transaction('templates', 'readonly');
-        const store = tx.objectStore('templates');
-        const request = store.getAll();
-        request.onsuccess = () => {
-            const templates = request.result;
-            if (!templates.length) { list.innerHTML = '<p class="hint-text">尚無儲存的範本</p>'; return; }
-            list.innerHTML = templates.map(t => `
-                <div class="template-item" onclick="app.loadFromTemplate(${t.id})">
-                    <span class="template-item-name">${t.name}</span>
-                    <span class="template-item-date">${new Date(t.date).toLocaleDateString()}</span>
-                    <button class="btn btn-sm btn-danger" onclick="event.stopPropagation();app.deleteTemplate(${t.id})">刪除</button>
-                </div>
-            `).join('');
-        };
+        try {
+            const tx = this.db.transaction('templates', 'readonly');
+            const templates = await this.idbRequest(tx.objectStore('templates').getAll());
+            list.innerHTML = '';
+            if (!templates.length) {
+                list.innerHTML = '<p class="hint-text">尚無儲存的範本</p>';
+                return;
+            }
+            templates.forEach(t => {
+                const row = document.createElement('div');
+                row.className = 'template-item';
+                row.addEventListener('click', () => this.loadFromTemplate(t.id));
+
+                const nameSpan = document.createElement('span');
+                nameSpan.className = 'template-item-name';
+                nameSpan.textContent = t.name;
+
+                const dateSpan = document.createElement('span');
+                dateSpan.className = 'template-item-date';
+                dateSpan.textContent = new Date(t.date).toLocaleDateString();
+
+                const delBtn = document.createElement('button');
+                delBtn.className = 'btn btn-sm btn-danger';
+                delBtn.textContent = '刪除';
+                delBtn.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    this.deleteTemplate(t.id);
+                });
+
+                row.append(nameSpan, dateSpan, delBtn);
+                list.appendChild(row);
+            });
+        } catch (err) {
+            console.error('載入範本列表失敗:', err);
+            list.innerHTML = '<p class="hint-text">範本載入失敗</p>';
+        }
     }
 
     async loadFromTemplate(id) {
-        const tx = this.db.transaction('templates', 'readonly');
-        const request = tx.objectStore('templates').get(id);
-        request.onsuccess = () => {
-            if (request.result) {
-                const saved = JSON.parse(request.result.state);
-                Object.assign(this.state, saved);
-                this.render(); this.renderProps(); this.renderFields();
-                closeModal('modal-templates');
-                alert('範本已載入');
-            }
-        };
+        if (!this.db) return;
+        try {
+            const tx = this.db.transaction('templates', 'readonly');
+            const record = await this.idbRequest(tx.objectStore('templates').get(id));
+            if (!record) return;
+            const saved = JSON.parse(record.state);
+            this.state.els = Array.isArray(saved.els) ? saved.els : [];
+            this.state.cfg = { ...this.defaultCfg(), ...(saved.cfg || {}) };
+            this.state.data = Array.isArray(saved.data) ? saved.data : [];
+            this.state.fields = Array.isArray(saved.fields) ? saved.fields : [];
+            this.state.sel = null;
+            this.state.multiSel = [];
+            this.syncUiFromState();
+            this.saveState();
+            closeModal('modal-templates');
+            alert('範本已載入');
+        } catch (err) {
+            console.error('載入範本失敗:', err);
+            alert('範本載入失敗');
+        }
     }
 
     async deleteTemplate(id) {
-        if (!confirm('確定刪除此範本？')) return;
-        const tx = this.db.transaction('templates', 'readwrite');
-        tx.objectStore('templates').delete(id);
-        tx.oncomplete = () => this.loadTemplates();
+        if (!this.db || !confirm('確定刪除此範本？')) return;
+        try {
+            const tx = this.db.transaction('templates', 'readwrite');
+            await this.idbRequest(tx.objectStore('templates').delete(id));
+            await this.loadTemplates();
+        } catch (err) {
+            console.error('刪除範本失敗:', err);
+            alert('範本刪除失敗');
+        }
     }
 
     // ============================================
@@ -225,7 +348,7 @@ class ReportBuilder {
     // History (Undo)
     // ============================================
     saveState() {
-        if (this.history.length > this.maxHistory) this.history.shift();
+        if (this.history.length >= this.maxHistory) this.history.shift();
         this.history.push(JSON.stringify({ els: this.state.els, cfg: this.state.cfg }));
     }
 
@@ -233,9 +356,11 @@ class ReportBuilder {
         if (this.history.length > 1) {
             this.history.pop();
             const prev = JSON.parse(this.history[this.history.length - 1]);
-            this.state.els = prev.els; this.state.cfg = prev.cfg;
-            this.state.sel = null; this.state.multiSel = [];
-            this.render(); this.renderProps(); this.updateCanvasSize();
+            this.state.els = prev.els;
+            this.state.cfg = { ...this.defaultCfg(), ...prev.cfg };
+            this.state.sel = null;
+            this.state.multiSel = [];
+            this.syncUiFromState();
         }
     }
 
@@ -243,10 +368,10 @@ class ReportBuilder {
     // Element Operations
     // ============================================
     addElement(type, txt, x = 20, y = 20, w = 100, h = 30, fs = 12, fw = 'normal', bg = 'transparent', br = 'none') {
-        const id = Math.random().toString(36).substr(2, 9);
+        const id = generateId();
         const item = { id, type, txt, x, y, w, h, fs, fw, bg, br, color: '#000000', align: 'center', locked: false };
         if (type === 'field') item.field = txt;
-        if (type === 'footer' && y === null) item.y = (this.state.cfg.h * 3.78) - 30;
+        if (type === 'footer' && y === null) item.y = (this.state.cfg.h * PX_PER_MM) - 30;
         this.state.els.push(item);
         this.state.sel = id;
         this.render(); this.saveState();
@@ -256,7 +381,15 @@ class ReportBuilder {
     addTable() {
         const cols = parseInt(document.getElementById('tbl-cols').value, 10);
         const headH = parseInt(document.getElementById('tbl-hh').value, 10);
-        const item = { id: Math.random().toString(), type: 'table', x: 20, y: 80, w: 0, h: 0, cols: Array(cols).fill('').map((_, i) => 'H' + (i + 1)), fields: Array(cols).fill(''), colW: Array(cols).fill(50), headH, rowH: 30 };
+        if (!Number.isInteger(cols) || cols < 1 || cols > 50) {
+            alert('欄位數量請輸入 1 到 50 之間的整數');
+            return;
+        }
+        if (!Number.isInteger(headH) || headH < 0) {
+            alert('表頭高度請輸入大於或等於 0 的整數');
+            return;
+        }
+        const item = { id: generateId(), type: 'table', x: 20, y: 80, w: 0, h: 0, cols: Array(cols).fill('').map((_, i) => 'H' + (i + 1)), fields: Array(cols).fill(''), colW: Array(cols).fill(50), headH, rowH: 30, locked: false };
         this.state.els.push(item);
         this.state.cfg.mode = 'group';
         this.state.sel = item.id;
@@ -270,7 +403,7 @@ class ReportBuilder {
             const orig = this.state.els.find(x => x.id === id);
             if (orig) {
                 const clone = JSON.parse(JSON.stringify(orig));
-                clone.id = Math.random().toString(36);
+                clone.id = generateId();
                 clone.x += 10; clone.y += 10;
                 this.state.els.push(clone);
             }
@@ -296,7 +429,7 @@ class ReportBuilder {
 
     toggleLock() {
         const item = this.state.els.find(x => x.id === this.state.sel);
-        if (item) { item.locked = !item.locked; this.render(); }
+        if (item) { item.locked = !item.locked; this.render(); this.saveState(); }
     }
 
     updateElement(id, key, value) {
@@ -316,13 +449,15 @@ class ReportBuilder {
         let ref;
         switch (direction) {
             case 'left': ref = Math.min(...items.map(i => i.x)); items.forEach(i => i.x = ref); break;
-            case 'right': ref = Math.max(...items.map(i => i.x + i.w)); items.forEach(i => i.x = ref - i.w); break;
-            case 'center': ref = items.reduce((a, i) => a + i.x + i.w / 2, 0) / items.length; items.forEach(i => i.x = ref - i.w / 2); break;
+            case 'right': ref = Math.max(...items.map(i => i.x + this.getItemSize(i).w)); items.forEach(i => i.x = ref - this.getItemSize(i).w); break;
+            case 'center': ref = items.reduce((a, i) => a + i.x + this.getItemSize(i).w / 2, 0) / items.length; items.forEach(i => i.x = ref - this.getItemSize(i).w / 2); break;
             case 'top': ref = Math.min(...items.map(i => i.y)); items.forEach(i => i.y = ref); break;
-            case 'bottom': ref = Math.max(...items.map(i => i.y + i.h)); items.forEach(i => i.y = ref - i.h); break;
-            case 'middle': ref = items.reduce((a, i) => a + i.y + i.h / 2, 0) / items.length; items.forEach(i => i.y = ref - i.h / 2); break;
+            case 'bottom': ref = Math.max(...items.map(i => i.y + this.getItemSize(i).h)); items.forEach(i => i.y = ref - this.getItemSize(i).h); break;
+            case 'middle': ref = items.reduce((a, i) => a + i.y + this.getItemSize(i).h / 2, 0) / items.length; items.forEach(i => i.y = ref - this.getItemSize(i).h / 2); break;
         }
-        this.render(); this.saveState();
+        this.render();
+        this.syncPropCoords();
+        this.saveState();
     }
 
     selectAll() {
@@ -360,26 +495,41 @@ class ReportBuilder {
             else this.renderItem(item, idx);
         });
         const bar = this.dom.floatBar;
-        if (this.state.sel) {
-            const sel = this.state.els.find(x => x.id === this.state.sel);
-            if (sel) {
-                bar.style.display = 'flex';
-                bar.style.top = (sel.y + this.state.cfg.offY - 50) + 'px';
-                bar.style.left = (sel.x + this.state.cfg.offX) + 'px';
-                const lockBtn = document.getElementById('btn-lock');
-                if (lockBtn) lockBtn.innerHTML = `<span class="material-symbols-outlined">${sel.locked ? 'lock' : 'lock_open'}</span>`;
-                this.renderProps(sel);
-                return;
-            }
+        const sel = this.state.sel ? this.state.els.find(x => x.id === this.state.sel) : null;
+        if (sel) {
+            bar.style.display = 'flex';
+            bar.style.top = (sel.y + this.state.cfg.offY - 50) + 'px';
+            bar.style.left = (sel.x + this.state.cfg.offX) + 'px';
+            const lockBtn = document.getElementById('btn-lock');
+            if (lockBtn) lockBtn.innerHTML = `<span class="material-symbols-outlined">${sel.locked ? 'lock' : 'lock_open'}</span>`;
+        } else {
+            bar.style.display = 'none';
         }
-        bar.style.display = 'none';
-        this.renderProps(null);
+        const propKey = sel ? `${sel.id}:${sel.type}:${sel.type === 'table' ? sel.fields.join(',') : ''}` : 'canvas';
+        if (propKey !== this.lastPropKey) {
+            this.lastPropKey = propKey;
+            this.renderProps(sel || null);
+        }
+    }
+
+    syncPropCoords() {
+        const sel = this.state.sel ? this.state.els.find(x => x.id === this.state.sel) : null;
+        if (!sel || sel.type === 'table') return;
+        const setVal = (id, v) => {
+            const el = document.getElementById(id);
+            if (el && document.activeElement !== el) el.value = Math.round(v);
+        };
+        setVal('prop-x', sel.x);
+        setVal('prop-y', sel.y);
+        setVal('prop-w', sel.w);
+        setVal('prop-h', sel.h);
     }
 
     renderItem(item, idx) {
         const { cfg, sel, multiSel } = this.state;
         const div = document.createElement('div');
         div.className = 'canvas-element';
+        div.dataset.id = item.id;
         if (sel === item.id) div.classList.add('selected');
         if (multiSel.includes(item.id)) div.classList.add('multi-selected');
         if (item.locked) div.classList.add('locked');
@@ -395,16 +545,20 @@ class ReportBuilder {
         div.style.color = item.color;
         div.style.fontSize = item.fs + 'px';
         div.style.fontWeight = item.fw;
-        const txt = item.type === 'field' ? `[${item.txt}]` : (item.type === 'formula' ? item.txt : item.txt);
+        const txt = item.type === 'field' ? `[${item.txt}]` : item.txt;
         const justifyMap = { center: 'center', right: 'flex-end', left: 'flex-start' };
         div.style.display = 'flex';
         div.style.alignItems = 'center';
         div.style.justifyContent = justifyMap[item.align] || 'center';
-        div.innerHTML = `<div class="canvas-element-value" style="text-align:${item.align}">${txt}</div>`;
+        const valEl = document.createElement('div');
+        valEl.className = 'canvas-element-value';
+        valEl.style.textAlign = item.align;
+        valEl.textContent = txt;
+        div.appendChild(valEl);
         if (sel === item.id && !item.locked) {
             const handle = document.createElement('div');
             handle.className = 'resize-handle rh-se';
-            handle.addEventListener('mousedown', (e) => { e.stopPropagation(); this.startDrag(e, item, 'resize'); });
+            handle.addEventListener('mousedown', (e) => { e.stopPropagation(); this.startDrag(e, item, 'resize', div); });
             div.appendChild(handle);
         }
         div.addEventListener('mousedown', (e) => {
@@ -412,72 +566,137 @@ class ReportBuilder {
             if (e.shiftKey) {
                 if (!this.state.multiSel.includes(item.id)) this.state.multiSel.push(item.id);
                 else this.state.multiSel = this.state.multiSel.filter(id => id !== item.id);
+                this.render();
             } else {
+                const selectionChanged = this.state.sel !== item.id || this.state.multiSel.length > 0;
                 this.state.sel = item.id;
                 this.state.multiSel = [];
+                if (selectionChanged) this.render();
+                if (!item.locked) this.startDrag(e, item, 'move', div);
             }
-            this.render();
-            if (!item.locked) this.startDrag(e, item, 'move');
         });
         this.dom.canvas.appendChild(div);
     }
 
     renderTable(item, idx) {
-        const { cfg, sel } = this.state;
-        const totalWidth = item.colW.reduce((a, b) => a + b, 0);
-        const totalHeight = item.headH + item.rowH;
+        const { cfg, sel, multiSel } = this.state;
+        const { w: totalWidth, h: totalHeight } = this.getItemSize(item);
         const div = document.createElement('div');
-        div.className = 'canvas-element table-element ' + (sel === item.id ? 'selected' : '');
+        div.className = 'canvas-element table-element';
+        div.dataset.id = item.id;
+        if (sel === item.id) div.classList.add('selected');
+        if (multiSel.includes(item.id)) div.classList.add('multi-selected');
+        if (item.locked) div.classList.add('locked');
         div.style.left = (item.x + cfg.offX) + 'px';
         div.style.top = (item.y + cfg.offY) + 'px';
         div.style.width = totalWidth + 'px';
         div.style.height = totalHeight + 'px';
         div.style.zIndex = idx + 1;
-        let html = '';
         if (item.headH > 0) {
-            html += `<div style="display:flex;height:${item.headH}px">`;
-            item.cols.forEach((col, i) => html += `<div style="width:${item.colW[i]}px;border:1px solid #000;background:#f8fafc;padding:4px;font-size:12px;overflow:hidden;display:flex;align-items:center;justify-content:center;text-align:center">${col}</div>`);
-            html += '</div>';
+            const headRow = document.createElement('div');
+            headRow.style.cssText = `display:flex;height:${item.headH}px`;
+            item.cols.forEach((col, i) => {
+                const cell = document.createElement('div');
+                cell.style.cssText = `width:${item.colW[i]}px;border:1px solid #000;background:#f8fafc;padding:4px;font-size:12px;overflow:hidden;display:flex;align-items:center;justify-content:center;text-align:center`;
+                cell.textContent = col;
+                headRow.appendChild(cell);
+            });
+            div.appendChild(headRow);
         }
-        html += `<div style="display:flex;height:${item.rowH}px">`;
-        item.fields.forEach((field, i) => html += `<div class="drop-zone" data-id="${item.id}" data-idx="${i}" style="width:${item.colW[i]}px;border:1px solid #94a3b8;padding:4px;font-size:12px;background:rgba(255,255,255,0.8);display:flex;align-items:center;justify-content:center">${field ? `[${field}]` : ''}</div>`);
-        html += '</div>';
-        div.innerHTML = html;
-        div.addEventListener('mousedown', (e) => { e.stopPropagation(); this.state.sel = item.id; this.render(); this.startDrag(e, item, 'move'); });
-        div.querySelectorAll('.drop-zone').forEach(zone => {
+        const dataRow = document.createElement('div');
+        dataRow.style.cssText = `display:flex;height:${item.rowH}px`;
+        item.fields.forEach((field, i) => {
+            const zone = document.createElement('div');
+            zone.className = 'drop-zone';
+            zone.dataset.id = item.id;
+            zone.dataset.idx = i;
+            zone.style.cssText = `width:${item.colW[i]}px;border:1px solid #94a3b8;padding:4px;font-size:12px;background:rgba(255,255,255,0.8);display:flex;align-items:center;justify-content:center`;
+            zone.textContent = field ? `[${field}]` : '';
             zone.addEventListener('dragover', (e) => e.preventDefault());
-            zone.addEventListener('drop', (e) => { e.preventDefault(); e.stopPropagation(); const field = e.dataTransfer.getData('f'); if (field) { item.fields[zone.dataset.idx] = field; this.render(); this.saveState(); } });
+            zone.addEventListener('drop', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                const droppedField = e.dataTransfer.getData('f');
+                if (droppedField) {
+                    item.fields[i] = droppedField;
+                    this.render();
+                    this.saveState();
+                }
+            });
+            dataRow.appendChild(zone);
+        });
+        div.appendChild(dataRow);
+        div.addEventListener('mousedown', (e) => {
+            e.stopPropagation();
+            if (e.shiftKey) {
+                if (!this.state.multiSel.includes(item.id)) this.state.multiSel.push(item.id);
+                else this.state.multiSel = this.state.multiSel.filter(id => id !== item.id);
+                this.render();
+            } else {
+                const selectionChanged = this.state.sel !== item.id || this.state.multiSel.length > 0;
+                this.state.sel = item.id;
+                this.state.multiSel = [];
+                if (selectionChanged) this.render();
+                if (!item.locked) this.startDrag(e, item, 'move', div);
+            }
         });
         this.dom.canvas.appendChild(div);
     }
 
-    startDrag(e, item, mode) {
+    startDrag(e, item, mode, targetEl) {
         const startX = e.clientX, startY = e.clientY;
         const origX = item.x, origY = item.y, origW = item.w, origH = item.h;
-        const { guideX, guideY } = this.dom;
+        const { guideX, guideY, floatBar } = this.dom;
+        let moved = false;
+        const getEl = () => targetEl?.isConnected ? targetEl : this.dom.canvas.querySelector(`[data-id="${CSS.escape(item.id)}"]`);
         const onMove = (ev) => {
             const dx = ev.clientX - startX, dy = ev.clientY - startY;
+            if (dx === 0 && dy === 0) return;
+            moved = true;
+            const el = getEl();
             if (mode === 'move') {
                 let newX = origX + dx, newY = origY + dy, snapX = null, snapY = null;
                 this.state.els.forEach(other => {
                     if (other.id === item.id) return;
+                    const { w: ow, h: oh } = this.getItemSize(other);
                     if (Math.abs(newX - other.x) < 5) { newX = other.x; snapY = other.x; }
-                    else if (Math.abs(newX - (other.x + other.w)) < 5) { newX = other.x + other.w; snapY = other.x + other.w; }
+                    else if (Math.abs(newX - (other.x + ow)) < 5) { newX = other.x + ow; snapY = other.x + ow; }
                     if (Math.abs(newY - other.y) < 5) { newY = other.y; snapX = other.y; }
-                    else if (Math.abs(newY - (other.y + other.h)) < 5) { newY = other.y + other.h; snapX = other.y + other.h; }
+                    else if (Math.abs(newY - (other.y + oh)) < 5) { newY = other.y + oh; snapX = other.y + oh; }
                 });
                 item.x = newX; item.y = newY;
+                if (el) {
+                    el.style.left = (item.x + this.state.cfg.offX) + 'px';
+                    el.style.top = (item.y + this.state.cfg.offY) + 'px';
+                }
+                if (this.state.sel === item.id && floatBar.style.display === 'flex') {
+                    floatBar.style.left = (item.x + this.state.cfg.offX) + 'px';
+                    floatBar.style.top = (item.y + this.state.cfg.offY - 50) + 'px';
+                }
                 guideX.style.display = snapX !== null ? 'block' : 'none';
-                if (snapX) guideX.style.top = (snapX + this.state.cfg.offY) + 'px';
+                if (snapX !== null) guideX.style.top = (snapX + this.state.cfg.offY) + 'px';
                 guideY.style.display = snapY !== null ? 'block' : 'none';
-                if (snapY) guideY.style.left = (snapY + this.state.cfg.offX) + 'px';
+                if (snapY !== null) guideY.style.left = (snapY + this.state.cfg.offX) + 'px';
             } else {
                 item.w = Math.max(2, origW + dx);
                 item.h = Math.max(2, origH + dy);
+                if (el) {
+                    el.style.width = item.w + 'px';
+                    el.style.height = item.h + 'px';
+                }
             }
-            this.render();
+            this.syncPropCoords();
         };
-        const onUp = () => { document.removeEventListener('mousemove', onMove); document.removeEventListener('mouseup', onUp); guideX.style.display = 'none'; guideY.style.display = 'none'; this.saveState(); };
+        const onUp = () => {
+            document.removeEventListener('mousemove', onMove);
+            document.removeEventListener('mouseup', onUp);
+            guideX.style.display = 'none';
+            guideY.style.display = 'none';
+            if (moved) {
+                this.syncPropCoords();
+                this.saveState();
+            }
+        };
         document.addEventListener('mousemove', onMove);
         document.addEventListener('mouseup', onUp);
     }
@@ -496,35 +715,55 @@ class ReportBuilder {
             props.querySelector('#prop-size').addEventListener('change', (e) => { this.state.cfg.size = e.target.value; this.updateCanvasSize(); this.saveState(); });
             props.querySelector('#prop-orient').addEventListener('change', (e) => { this.state.cfg.orient = e.target.value; this.updateCanvasSize(); this.saveState(); });
             props.querySelector('#prop-mode').addEventListener('change', (e) => { this.state.cfg.mode = e.target.value; this.render(); this.saveState(); });
-            props.querySelector('#prop-offX').addEventListener('change', (e) => { this.state.cfg.offX = parseInt(e.target.value, 10); this.render(); this.saveState(); });
-            props.querySelector('#prop-offY').addEventListener('change', (e) => { this.state.cfg.offY = parseInt(e.target.value, 10); this.render(); this.saveState(); });
+            props.querySelector('#prop-offX').addEventListener('change', (e) => { const v = parseInt(e.target.value, 10); if (!isNaN(v)) { this.state.cfg.offX = v; this.render(); this.saveState(); } });
+            props.querySelector('#prop-offY').addEventListener('change', (e) => { const v = parseInt(e.target.value, 10); if (!isNaN(v)) { this.state.cfg.offY = v; this.render(); this.saveState(); } });
             return;
         }
         if (item.type !== 'table') {
             props.innerHTML = `
-                <div class="form-group"><label class="form-label">文字內容</label><textarea rows="2" class="form-control" id="prop-txt">${item.txt}</textarea></div>
-                <div class="form-group"><label class="form-label">字體大小</label><input type="number" class="form-control" id="prop-fs" value="${item.fs}"></div>
-                <div class="form-row form-group"><div style="flex:1"><label class="form-label">文字色</label><input type="color" class="form-control" id="prop-color" style="height:30px" value="${item.color}"></div><div style="flex:1"><label class="form-label">背景色</label><input type="color" class="form-control" id="prop-bg" style="height:30px" value="${item.bg === 'transparent' ? '#ffffff' : item.bg}"></div></div>
+                <div class="form-group"><label class="form-label">文字內容</label><textarea rows="2" class="form-control" id="prop-txt">${escapeHtml(item.txt)}</textarea></div>
+                <div class="form-group"><label class="form-label">字體大小</label><input type="number" class="form-control" id="prop-fs" min="6" value="${item.fs}"></div>
+                <div class="form-row form-group"><div style="flex:1"><label class="form-label">文字色</label><input type="color" class="form-control" id="prop-color" style="height:30px" value="${escapeHtml(item.color)}"></div><div style="flex:1"><label class="form-label">背景色</label><input type="color" class="form-control" id="prop-bg" style="height:30px" value="${item.bg === 'transparent' ? '#ffffff' : escapeHtml(item.bg)}"></div></div>
                 <div class="form-group"><label class="form-label">邊框</label><select class="form-control" id="prop-br"><option value="none" ${item.br === 'none' ? 'selected' : ''}>無</option><option value="1px solid #000000" ${item.br.includes('1px') ? 'selected' : ''}>細線</option><option value="2px solid #000000" ${item.br.includes('2px') ? 'selected' : ''}>粗線</option></select></div>
-                <div class="form-group"><label class="form-label">位置 (X, Y)</label><div class="form-row"><input type="number" class="form-control" id="prop-x" value="${item.x}"><input type="number" class="form-control" id="prop-y" value="${item.y}"></div></div>
-                <div class="form-group"><label class="form-label">尺寸 (W, H)</label><div class="form-row"><input type="number" class="form-control" id="prop-w" value="${item.w}"><input type="number" class="form-control" id="prop-h" value="${item.h}"></div></div>`;
-            props.querySelector('#prop-txt').addEventListener('input', (e) => this.updateElement(item.id, 'txt', e.target.value));
-            props.querySelector('#prop-fs').addEventListener('input', (e) => this.updateElement(item.id, 'fs', parseInt(e.target.value, 10)));
-            props.querySelector('#prop-color').addEventListener('input', (e) => this.updateElement(item.id, 'color', e.target.value));
-            props.querySelector('#prop-bg').addEventListener('input', (e) => this.updateElement(item.id, 'bg', e.target.value));
-            props.querySelector('#prop-br').addEventListener('change', (e) => this.updateElement(item.id, 'br', e.target.value));
-            props.querySelector('#prop-x').addEventListener('change', (e) => this.updateElement(item.id, 'x', parseInt(e.target.value, 10)));
-            props.querySelector('#prop-y').addEventListener('change', (e) => this.updateElement(item.id, 'y', parseInt(e.target.value, 10)));
-            props.querySelector('#prop-w').addEventListener('change', (e) => this.updateElement(item.id, 'w', parseInt(e.target.value, 10)));
-            props.querySelector('#prop-h').addEventListener('change', (e) => this.updateElement(item.id, 'h', parseInt(e.target.value, 10)));
+                <div class="form-group"><label class="form-label">位置 (X, Y)</label><div class="form-row"><input type="number" class="form-control" id="prop-x" value="${Math.round(item.x)}"><input type="number" class="form-control" id="prop-y" value="${Math.round(item.y)}"></div></div>
+                <div class="form-group"><label class="form-label">尺寸 (W, H)</label><div class="form-row"><input type="number" class="form-control" id="prop-w" value="${Math.round(item.w)}"><input type="number" class="form-control" id="prop-h" value="${Math.round(item.h)}"></div></div>`;
+            const bindNum = (selId, key, evType = 'change', min = -Infinity) => {
+                const el = props.querySelector(selId);
+                el.addEventListener(evType, (e) => {
+                    const v = parseInt(e.target.value, 10);
+                    if (!isNaN(v) && v >= min) this.updateElement(item.id, key, v);
+                });
+                el.addEventListener('change', () => this.saveState());
+            };
+            const txtEl = props.querySelector('#prop-txt');
+            txtEl.addEventListener('input', (e) => this.updateElement(item.id, 'txt', e.target.value));
+            txtEl.addEventListener('change', () => this.saveState());
+            bindNum('#prop-fs', 'fs', 'input', 6);
+            const colorEl = props.querySelector('#prop-color');
+            colorEl.addEventListener('input', (e) => this.updateElement(item.id, 'color', e.target.value));
+            colorEl.addEventListener('change', () => this.saveState());
+            const bgEl = props.querySelector('#prop-bg');
+            bgEl.addEventListener('input', (e) => this.updateElement(item.id, 'bg', e.target.value));
+            bgEl.addEventListener('change', () => this.saveState());
+            props.querySelector('#prop-br').addEventListener('change', (e) => { this.updateElement(item.id, 'br', e.target.value); this.saveState(); });
+            bindNum('#prop-x', 'x');
+            bindNum('#prop-y', 'y');
+            bindNum('#prop-w', 'w', 'change', 0);
+            bindNum('#prop-h', 'h', 'change', 0);
         } else {
-            let html = `<div class="form-group"><label class="form-label">表頭高 (0=隱藏)</label><input class="form-control" type="number" id="prop-headH" value="${item.headH}"></div><div class="form-label" style="margin-top:10px">欄位名稱</div>`;
-            item.cols.forEach((col, i) => html += `<div class="form-row" style="margin-top:5px;align-items:center"><input class="form-control prop-col" data-idx="${i}" value="${col}" placeholder="${item.fields[i] ? '[' + item.fields[i] + ']' : ''}"><label style="white-space:nowrap;font-size:12px"><input type="checkbox" class="prop-sum" data-idx="${i}" ${item.sum?.[i] ? 'checked' : ''}> 加總</label></div>`);
+            let html = `<div class="form-group"><label class="form-label">表頭高 (0=隱藏)</label><input class="form-control" type="number" min="0" id="prop-headH" value="${item.headH}"></div><div class="form-label" style="margin-top:10px">欄位名稱</div>`;
+            item.cols.forEach((col, i) => html += `<div class="form-row" style="margin-top:5px;align-items:center"><input class="form-control prop-col" data-idx="${i}" value="${escapeHtml(col)}" placeholder="${item.fields[i] ? '[' + escapeHtml(item.fields[i]) + ']' : ''}"><label style="white-space:nowrap;font-size:12px"><input type="checkbox" class="prop-sum" data-idx="${i}" ${item.sum?.[i] ? 'checked' : ''}> 加總</label></div>`);
             html += `<p class="hint-text">勾選「加總」會在表尾產生合計列；搭配「分組小計」會在每組後產生小計列</p>`;
             props.innerHTML = html;
-            props.querySelectorAll('.prop-sum').forEach(cb => cb.addEventListener('change', (e) => { item.sum = item.sum || []; item.sum[e.target.dataset.idx] = e.target.checked; this.saveState(); }));
-            props.querySelector('#prop-headH').addEventListener('change', (e) => this.updateElement(item.id, 'headH', parseInt(e.target.value, 10)));
-            props.querySelectorAll('.prop-col').forEach(input => input.addEventListener('input', (e) => this.updateTableColumn(item.id, parseInt(e.target.dataset.idx, 10), e.target.value)));
+            props.querySelectorAll('.prop-sum').forEach(cb => cb.addEventListener('change', (e) => { item.sum = item.sum || []; item.sum[parseInt(e.target.dataset.idx, 10)] = e.target.checked; this.saveState(); }));
+            props.querySelector('#prop-headH').addEventListener('change', (e) => {
+                const v = parseInt(e.target.value, 10);
+                if (!isNaN(v) && v >= 0) { this.updateElement(item.id, 'headH', v); this.saveState(); }
+            });
+            props.querySelectorAll('.prop-col').forEach(input => {
+                input.addEventListener('input', (e) => this.updateTableColumn(item.id, parseInt(e.target.dataset.idx, 10), e.target.value));
+                input.addEventListener('change', () => this.saveState());
+            });
         }
     }
 
@@ -558,6 +797,8 @@ class ReportBuilder {
         } catch (err) {
             console.error('載入失敗:', err);
             alert('檔案解析失敗');
+        } finally {
+            input.value = '';
         }
     }
 
@@ -580,11 +821,16 @@ class ReportBuilder {
 
     detectFieldTypes() {
         this.state.fieldTypes = {};
+        const numRe = /^[+-]?(\d{1,3}(,\d{3})+|\d+)(\.\d+)?$/;
+        const dateHintRe = /^\d{4}[-/]\d{1,2}[-/]\d{1,2}([T\s].*)?$/;
         this.state.fields.forEach(field => {
-            const values = this.state.data.map(d => d[field]).filter(v => v !== null && v !== undefined && v !== '');
+            const values = this.state.data
+                .map(d => d[field])
+                .filter(v => v !== null && v !== undefined && String(v).trim() !== '');
             if (!values.length) { this.state.fieldTypes[field] = 'text'; return; }
-            const isNumber = values.every(v => !isNaN(parseFloat(v)));
-            const isDate = values.every(v => !isNaN(Date.parse(v)));
+            const strs = values.map(v => String(v).trim());
+            const isNumber = strs.every(s => numRe.test(s));
+            const isDate = !isNumber && strs.every(s => dateHintRe.test(s) && !isNaN(Date.parse(s)));
             this.state.fieldTypes[field] = isNumber ? 'number' : (isDate ? 'date' : 'text');
         });
     }
@@ -593,7 +839,19 @@ class ReportBuilder {
         this.dom.dataInfo?.classList.remove('hidden');
         if (this.dom.dataCount) this.dom.dataCount.textContent = `${this.state.data.length} 筆資料`;
         if (this.dom.groupField) {
-            this.dom.groupField.innerHTML = '<option value="">-- 選擇欄位 --</option>' + this.state.fields.map(f => `<option value="${f}">${f}</option>`).join('');
+            const prev = this.state.cfg.groupField || '';
+            this.dom.groupField.innerHTML = '';
+            const emptyOpt = document.createElement('option');
+            emptyOpt.value = '';
+            emptyOpt.textContent = '-- 選擇欄位 --';
+            this.dom.groupField.appendChild(emptyOpt);
+            this.state.fields.forEach(f => {
+                const opt = document.createElement('option');
+                opt.value = f;
+                opt.textContent = f;
+                this.dom.groupField.appendChild(opt);
+            });
+            this.dom.groupField.value = this.state.fields.includes(prev) ? prev : '';
         }
     }
 
@@ -601,8 +859,12 @@ class ReportBuilder {
         this.state.data = [];
         this.state.fields = [];
         this.state.fieldTypes = {};
+        this.state.cfg.groupField = '';
         this.dom.dataInfo?.classList.add('hidden');
         this.dom.fieldList.innerHTML = '';
+        if (this.dom.groupField) {
+            this.dom.groupField.innerHTML = '<option value="">-- 選擇欄位 --</option>';
+        }
     }
 
     renderFields() {
@@ -623,10 +885,15 @@ class ReportBuilder {
     showDataPreview() {
         const content = document.getElementById('data-preview-content');
         const count = document.getElementById('preview-count');
-        if (!this.state.data.length) { content.innerHTML = '<p class="hint-text">無資料</p>'; return; }
+        if (!this.state.data.length) {
+            count.textContent = '';
+            content.innerHTML = '<p class="hint-text">無資料</p>';
+            openModal('modal-data-preview');
+            return;
+        }
         const preview = this.state.data.slice(0, 20);
-        count.textContent = `(顯示前 20 筆，共 ${this.state.data.length} 筆)`;
-        content.innerHTML = `<table><thead><tr>${this.state.fields.map(f => `<th>${f}</th>`).join('')}</tr></thead><tbody>${preview.map(row => `<tr>${this.state.fields.map(f => `<td>${row[f] || ''}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+        count.textContent = `(顯示前 ${preview.length} 筆，共 ${this.state.data.length} 筆)`;
+        content.innerHTML = `<table><thead><tr>${this.state.fields.map(f => `<th>${escapeHtml(f)}</th>`).join('')}</tr></thead><tbody>${preview.map(row => `<tr>${this.state.fields.map(f => `<td>${escapeHtml(row[f] ?? '')}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
         openModal('modal-data-preview');
     }
 
@@ -648,18 +915,19 @@ class ReportBuilder {
     }
 
     applyConditionalFormat(value, format) {
-        if (format === 'none') return '';
-        const num = parseFloat(value);
-        if (isNaN(num)) return '';
-        if (format === 'sign') return num > 0 ? 'value-positive' : (num < 0 ? 'value-negative' : 'value-zero');
-        return '';
+        if (format !== 'sign') return '';
+        const cleaned = String(value ?? '').trim().replace(/,/g, '');
+        if (cleaned === '' || !/^[+-]?\d+(\.\d+)?$/.test(cleaned)) return '';
+        const num = Number(cleaned);
+        return num > 0 ? 'value-positive' : (num < 0 ? 'value-negative' : 'value-zero');
     }
 
-    setCondFormat(value) { this.state.cfg.condFormat = value; }
+    setCondFormat(value) { this.state.cfg.condFormat = value; this.saveState(); }
 
     setWatermark() {
         this.state.cfg.watermark = document.getElementById('watermark-text').value;
         this.render();
+        this.saveState();
     }
 
     enableGrouping() {
@@ -690,6 +958,8 @@ class ReportBuilder {
         } catch (error) {
             console.error('PDF 載入失敗:', error);
             alert('PDF 載入失敗');
+        } finally {
+            input.value = '';
         }
     }
 
@@ -714,10 +984,12 @@ class ReportBuilder {
     // ============================================
     saveProject() {
         const blob = new Blob([JSON.stringify({ v: '10.0', ...this.state })], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
         const link = document.createElement('a');
-        link.href = URL.createObjectURL(blob);
+        link.href = url;
         link.download = `report-${Date.now()}.prs`;
         link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
 
     loadProject() { this.dom.fileInputs.proj.click(); }
@@ -729,13 +1001,17 @@ class ReportBuilder {
         reader.onload = (e) => {
             try {
                 const project = JSON.parse(e.target.result);
-                this.state.els = project.els || [];
-                this.state.cfg = project.cfg || this.state.cfg;
-                this.state.data = project.data || [];
-                this.state.fields = project.fields || [];
-                this.render(); this.renderProps(); this.renderFields();
+                this.state.els = Array.isArray(project.els) ? project.els : [];
+                this.state.cfg = { ...this.defaultCfg(), ...(project.cfg || {}) };
+                this.state.data = Array.isArray(project.data) ? project.data : [];
+                this.state.fields = Array.isArray(project.fields) ? project.fields : [];
+                this.state.sel = null;
+                this.state.multiSel = [];
+                this.syncUiFromState();
+                this.saveState();
                 alert('專案已載入');
             } catch (err) { alert('格式錯誤'); }
+            finally { input.value = ''; }
         };
         reader.readAsText(file);
     }
@@ -762,7 +1038,11 @@ class ReportBuilder {
             this.state.data = [{ 品名: '商品A' }];
         }
         this.state.fields = Object.keys(this.state.data[0] || {});
-        this.renderFields(); this.render(); this.saveState();
+        this.detectFieldTypes();
+        this.renderFields();
+        this.updateDataInfo();
+        this.render();
+        this.saveState();
     }
 
     generateGovTable() {
@@ -819,7 +1099,7 @@ class ReportBuilder {
         // 資料表格 (隱藏表頭)
         const colWidths = [55, 85, 85, 70, 55, 80, 80, 80, 120, 80, 85];
         const table = {
-            id: Math.random().toString(),
+            id: generateId(),
             type: 'table',
             x: 30,
             y: 120, // 接在表頭下方
@@ -828,7 +1108,8 @@ class ReportBuilder {
             fields: Array(11).fill(''),
             colW: colWidths,
             headH: 0, // 隱藏內建表頭
-            rowH: 28
+            rowH: 28,
+            locked: false
         };
         this.state.els.push(table);
 
@@ -854,7 +1135,9 @@ class ReportBuilder {
             });
         }
         this.state.fields = Object.keys(this.state.data[0]);
+        this.detectFieldTypes();
         this.renderFields();
+        this.updateDataInfo();
 
         this.state.sel = table.id;
         this.render();

@@ -184,7 +184,7 @@
                     <div id="data-info" class="data-info hidden">
                         <div class="data-info-header">
                             <span id="data-count">0 筆資料</span>
-                            <button class="btn btn-sm" onclick="openModal('modal-data-preview')">預覽</button>
+                            <button class="btn btn-sm" onclick="app.showDataPreview()">預覽</button>
                             <button class="btn btn-sm btn-danger" onclick="clearData()">清除</button>
                         </div>
                     </div>
@@ -198,7 +198,6 @@
                         <select class="form-control" id="cond-format" onchange="setCondFormat(this.value)">
                             <option value="none">無</option>
                             <option value="sign">正值綠/負值紅</option>
-                            <option value="heat">熱力圖</option>
                         </select>
                     </div>
 
@@ -288,11 +287,11 @@
             <h3>插入標準表格</h3>
             <div class="form-group">
                 <label class="form-label">欄位數量</label>
-                <input type="number" id="tbl-cols" value="5" class="form-control">
+                <input type="number" id="tbl-cols" value="5" min="1" max="50" class="form-control">
             </div>
             <div class="form-group">
                 <label class="form-label">表頭高度 (0=隱藏)</label>
-                <input type="number" id="tbl-hh" value="30" class="form-control">
+                <input type="number" id="tbl-hh" value="30" min="0" class="form-control">
             </div>
             <div class="modal-actions">
                 <button class="btn btn-block" onclick="closeModal('modal-tbl')">取消</button>

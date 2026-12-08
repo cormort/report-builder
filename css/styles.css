@@ -808,7 +808,6 @@ textarea.form-control {
     border: 1px solid var(--border);
     border-radius: 4px;
     overflow: hidden;
-    cursor: pointer;
     transition: var(--transition);
 }
 
@@ -935,34 +934,14 @@ input[type="file"].hidden-input {
         margin: 0;
     }
 
-    body * {
-        visibility: hidden;
+    body > :not(#print-container) {
+        display: none !important;
     }
 
     #print-container {
         display: block !important;
-        position: absolute;
-        left: 0;
-        top: 0;
+        position: static;
         width: 100%;
-        visibility: visible;
-    }
-
-    #print-container * {
-        visibility: visible;
-    }
-
-    .print-page {
-        page-break-after: always;
-        position: relative;
-        overflow: hidden;
-        background: white;
-    }
-
-    .print-element {
-        position: absolute;
-        display: flex;
-        align-items: center;
     }
 
     .watermark {
