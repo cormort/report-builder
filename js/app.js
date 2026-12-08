@@ -507,7 +507,7 @@ class ReportBuilder {
         } else {
             bar.style.display = 'none';
         }
-        const propKey = sel ? `${sel.id}:${sel.type}:${sel.type === 'table' ? sel.fields.join(',') : ''}` : 'canvas';
+        const propKey = sel ? `${sel.id}:${sel.type}` : 'canvas';
         if (propKey !== this.lastPropKey) {
             this.lastPropKey = propKey;
             this.renderProps(sel || null);
@@ -621,6 +621,10 @@ class ReportBuilder {
                 const droppedField = e.dataTransfer.getData('f');
                 if (droppedField) {
                     item.fields[i] = droppedField;
+                    if (this.state.sel === item.id) {
+                        const fieldInput = this.dom.props.querySelector(`.prop-field[data-idx="${i}"]`);
+                        if (fieldInput) fieldInput.value = droppedField;
+                    }
                     this.render();
                     this.saveState();
                 }
@@ -713,11 +717,17 @@ class ReportBuilder {
                 <div class="form-group"><label class="form-label">紙張</label><select class="form-control" id="prop-size"><option value="a4" ${this.state.cfg.size === 'a4' ? 'selected' : ''}>A4</option><option value="a5" ${this.state.cfg.size === 'a5' ? 'selected' : ''}>A5</option></select></div>
                 <div class="form-group"><label class="form-label">方向</label><select class="form-control" id="prop-orient"><option value="landscape" ${this.state.cfg.orient === 'landscape' ? 'selected' : ''}>橫向</option><option value="portrait" ${this.state.cfg.orient === 'portrait' ? 'selected' : ''}>直向</option></select></div>
                 <div class="form-group"><label class="form-label">模式</label><select class="form-control" id="prop-mode"><option value="single" ${this.state.cfg.mode === 'single' ? 'selected' : ''}>單頁</option><option value="group" ${this.state.cfg.mode === 'group' ? 'selected' : ''}>自動分頁</option></select></div>
-                <div class="form-group"><label class="form-label">列印控制（自動分頁模式）</label><label style="display:block;font-size:12px"><input type="checkbox" id="prop-groupPageBreak" ${this.state.cfg.groupPageBreak ? 'checked' : ''}> 每組從新頁開始</label><label style="display:block;font-size:12px"><input type="checkbox" id="prop-padRows" ${this.state.cfg.padRows ? 'checked' : ''}> 補足空行到頁尾</label></div>
+                <div class="form-group"><label class="form-label">列印控制（自動分頁模式）</label><label style="display:block;font-size:12px"><input type="checkbox" id="prop-groupPageBreak" ${this.state.cfg.groupPageBreak ? 'checked' : ''} ${this.state.cfg.mode !== 'group' ? 'disabled' : ''}> 每組從新頁開始</label><label style="display:block;font-size:12px"><input type="checkbox" id="prop-padRows" ${this.state.cfg.padRows ? 'checked' : ''} ${this.state.cfg.mode !== 'group' ? 'disabled' : ''}> 補足空行到頁尾</label></div>
                 <div class="form-group"><label class="form-label">全域偏移</label><div class="form-row"><input class="form-control" type="number" id="prop-offX" placeholder="X" value="${this.state.cfg.offX}"><input class="form-control" type="number" id="prop-offY" placeholder="Y" value="${this.state.cfg.offY}"></div></div>`;
             props.querySelector('#prop-size').addEventListener('change', (e) => { this.state.cfg.size = e.target.value; this.updateCanvasSize(); this.saveState(); });
             props.querySelector('#prop-orient').addEventListener('change', (e) => { this.state.cfg.orient = e.target.value; this.updateCanvasSize(); this.saveState(); });
-            props.querySelector('#prop-mode').addEventListener('change', (e) => { this.state.cfg.mode = e.target.value; this.render(); this.saveState(); });
+            props.querySelector('#prop-mode').addEventListener('change', (e) => {
+                this.state.cfg.mode = e.target.value;
+                const isGroup = this.state.cfg.mode === 'group';
+                ['groupPageBreak', 'padRows'].forEach(key => { props.querySelector('#prop-' + key).disabled = !isGroup; });
+                this.render();
+                this.saveState();
+            });
             ['groupPageBreak', 'padRows'].forEach(key => props.querySelector('#prop-' + key).addEventListener('change', (e) => { this.state.cfg[key] = e.target.checked; this.saveState(); }));
             props.querySelector('#prop-offX').addEventListener('change', (e) => { const v = parseInt(e.target.value, 10); if (!isNaN(v)) { this.state.cfg.offX = v; this.render(); this.saveState(); } });
             props.querySelector('#prop-offY').addEventListener('change', (e) => { const v = parseInt(e.target.value, 10); if (!isNaN(v)) { this.state.cfg.offY = v; this.render(); this.saveState(); } });
@@ -1183,7 +1193,7 @@ class ReportBuilder {
             if (tbl.headH > 0) { page.push({ tbl, row: { kind: 'head', h: tbl.headH }, y: cy }); cy += tbl.headH; }
         };
         const padTo = limit => { // 補足空行
-            if (!cfg.padRows) return;
+            if (!cfg.padRows || tbl.rowH <= 0) return;
             for (; cy + tbl.rowH <= limit; cy += tbl.rowH) page.push({ tbl, row: { kind: 'data', h: tbl.rowH, cells: tbl.fields.map(() => '') }, y: cy });
         };
         newPage();
@@ -1192,12 +1202,12 @@ class ReportBuilder {
         this.buildRows(tbl, data).forEach(row => {
             const need = row.kind === 'group' ? row.h + tbl.rowH : row.h; // 組頭不單獨留在頁底
             const groupBreak = cfg.groupPageBreak && row.kind === 'group' && hasRows;
-            if (groupBreak || cy + need > footerY) { padTo(footerY); newPage(); startRows(); }
+            if (groupBreak || (cy + need > footerY && hasRows)) { padTo(footerY); newPage(); startRows(); }
             page.push({ tbl, row, y: cy });
             cy += row.h;
             hasRows = true;
         });
-        const tailH = tailEls.length ? Math.max(...tailEls.map(e => e.y + e.h)) - (tbl.y + tbl.headH + tbl.rowH) : 0;
+        const tailH = tailEls.length ? Math.max(0, Math.max(...tailEls.map(e => e.y + e.h)) - (tbl.y + tbl.headH + tbl.rowH)) : 0;
         padTo(footerY - tailH);
         // 報表尾（表格下方的備註）：維持與表格的相對距離，放不下就換頁
         if (tailEls.length) {
@@ -1211,17 +1221,67 @@ class ReportBuilder {
         return pages;
     }
 
-    // 計算欄：「=決算數/預算數*100」；只允許欄位名、數字、+ - * / ( )
+    // 計算欄：「=決算數/預算數*100」；遞迴下降解析器，不依賴 Function/eval
     calc(expr, row) {
-        let s = expr.slice(1);
+        let s = expr.slice(1).trim();
+        if (!s) return '#公式錯誤';
         const vals = [];
         [...this.state.fields].sort((a, b) => b.length - a.length).forEach(f => {
             if (f && s.includes(f)) { s = s.split(f).join(`\u0001${vals.length}\u0002`); vals.push(this.num(row[f])); }
         });
-        s = s.replace(/\u0001(\d+)\u0002/g, 'v[$1]');
-        if (!/^[\d\s.+\-*/()v[\]]*$/.test(s)) return '#公式錯誤';
+        const tokens = [];
+        const tokenRe = /\s*(?:(\u0001(\d+)\u0002)|(\d+(?:\.\d+)?|\.\d+)|([+\-*/()]))/gy;
+        let idx = 0;
+        while (idx < s.length) {
+            tokenRe.lastIndex = idx;
+            const m = tokenRe.exec(s);
+            if (!m) return '#公式錯誤';
+            if (m[2] !== undefined) tokens.push({ t: 'num', v: vals[Number(m[2])] });
+            else if (m[3] !== undefined) tokens.push({ t: 'num', v: Number(m[3]) });
+            else tokens.push({ t: m[4] });
+            idx = tokenRe.lastIndex;
+        }
+        if (!tokens.length) return '#公式錯誤';
+        let pos = 0;
+        const parsePrimary = () => {
+            const tok = tokens[pos];
+            if (!tok) throw new Error('unexpected end');
+            if (tok.t === 'num') { pos++; return tok.v; }
+            if (tok.t === '(') {
+                pos++;
+                const val = parseExpr();
+                if (tokens[pos]?.t !== ')') throw new Error('missing )');
+                pos++;
+                return val;
+            }
+            throw new Error('unexpected token');
+        };
+        const parseUnary = () => {
+            if (tokens[pos]?.t === '+') { pos++; return parseUnary(); }
+            if (tokens[pos]?.t === '-') { pos++; return -parseUnary(); }
+            return parsePrimary();
+        };
+        const parseTerm = () => {
+            let left = parseUnary();
+            while (tokens[pos]?.t === '*' || tokens[pos]?.t === '/') {
+                const op = tokens[pos++].t;
+                const right = parseUnary();
+                left = op === '*' ? left * right : left / right;
+            }
+            return left;
+        };
+        const parseExpr = () => {
+            let left = parseTerm();
+            while (tokens[pos]?.t === '+' || tokens[pos]?.t === '-') {
+                const op = tokens[pos++].t;
+                const right = parseTerm();
+                left = op === '+' ? left + right : left - right;
+            }
+            return left;
+        };
         try {
-            const n = Function('v', `return (${s})`)(vals);
+            const n = parseExpr();
+            if (pos !== tokens.length) return '#公式錯誤';
             return Number.isFinite(n) ? this.fmtNum(n) : '';
         } catch { return '#公式錯誤'; }
     }
@@ -1367,6 +1427,7 @@ class ReportBuilder {
 
     // 匯出 Excel：表格的排版結果（含組頭、小計、合計）；SheetJS 社群版不支援框線／底色
     exportExcel() {
+        if (typeof XLSX === 'undefined') { alert('Excel 匯出元件未載入'); return; }
         const tbl = this.state.els.find(e => e.type === 'table');
         if (!tbl) { alert('請先插入表格'); return; }
         const n = tbl.fields.length;
@@ -1375,7 +1436,12 @@ class ReportBuilder {
         const title = this.state.els.find(e => e.type === 'title');
         if (title) { span(aoa.length); aoa.push([title.txt]); }
         aoa.push(tbl.fields.map((f, i) => tbl.cols[i] || f));
-        const toCell = v => { const s = String(v ?? '').trim(); return /^-?[\d,]+(\.\d+)?$/.test(s) ? this.num(s) : s; };
+        const numRe = /^[+-]?(\d{1,3}(,\d{3})+|\d+)(\.\d+)?$/;
+        const toCell = v => {
+            const s = String(v ?? '').trim();
+            if (!s || /^[+-]?0\d+$/.test(s)) return s; // 保留前導零（代碼/統編/郵遞區號）
+            return numRe.test(s) ? this.num(s) : s;
+        };
         this.buildRows(tbl, this.state.data).forEach(row => {
             if (row.kind === 'group') { span(aoa.length); aoa.push([row.text]); }
             else aoa.push(row.cells.map(toCell));
