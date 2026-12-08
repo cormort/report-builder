@@ -1054,8 +1054,8 @@ class ReportBuilder {
         this.updateCanvasSize();
 
         // 標題
-        this.addElement('title', '近10年度收支概況彙總表', 380, 25, 360, 30, 18, 'bold');
-        const unitEl = this.addElement('text', '單位：新臺幣千元', 980, 50, 120, 18, 10, 'normal', 'transparent', 'none');
+        this.addElement('title', '近10年度收支概況彙總表', 288, 25, 360, 30, 18, 'bold');
+        const unitEl = this.addElement('text', '單位：新臺幣千元', 785, 50, 120, 18, 10, 'normal', 'transparent', 'none');
         unitEl.align = 'right';
 
         // 表頭第一列 (主標題) Y=70
