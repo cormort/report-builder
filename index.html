@@ -61,7 +61,7 @@
             <div class="toolbar-divider"></div>
             <button class="btn" onclick="openModal('modal-templates')" title="範本庫">📁 範本庫</button>
             <div class="toolbar-divider"></div>
-            <button class="btn" onclick="openModal('modal-preview')" title="預覽">👁 預覽</button>
+            <button class="btn" onclick="app.generatePreview()" title="預覽">👁 預覽</button>
             <button class="btn btn-primary" onclick="printDoc()">🖨 列印</button>
             <button class="btn btn-primary" onclick="downloadPdf()">📥 下載 PDF</button>
         </nav>
@@ -244,6 +244,7 @@
         <section class="center-panel" id="canvas-wrap">
             <div class="canvas canvas-grid" id="canvas">
                 <div id="splitLine"></div>
+                <div id="footerLine"></div>
                 <div id="guideX" class="guide-line guide-x"></div>
                 <div id="guideY" class="guide-line guide-y"></div>
                 <div id="watermark" class="watermark"></div>

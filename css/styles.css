@@ -562,13 +562,13 @@ textarea.form-control {
     left: 0;
     width: 100%;
     border-top: 2px dashed var(--danger);
-    z-index: 9000;
+    z-index: 1500;
     display: none;
     cursor: ns-resize;
 }
 
 #splitLine::after {
-    content: "資料起始線 (由此重複)";
+    content: "頁首區 (此線以上每頁重複)";
     position: absolute;
     right: 0;
     top: -20px;
@@ -754,12 +754,49 @@ textarea.form-control {
     color: var(--text-muted);
 }
 
+#footerLine {
+    position: absolute;
+    left: 0;
+    width: 100%;
+    border-top: 2px dashed var(--primary);
+    z-index: 1500;
+    display: none;
+    cursor: ns-resize;
+}
+
+#footerLine::after {
+    content: "頁尾區 (此線以下每頁貼底)";
+    position: absolute;
+    right: 0;
+    top: 2px;
+    background: var(--primary);
+    color: white;
+    padding: 2px 6px;
+    font-size: 11px;
+    border-radius: 3px;
+}
+
+/* ============================================
+   Report Pages (列印 / PDF / 預覽共用)
+   ============================================ */
+.p-pg { position: relative; overflow: hidden; background: white; break-after: page; }
+.p-pg:last-child { break-after: auto; }
+.p-el { position: absolute; display: flex; align-items: center; overflow: hidden; }
+.p-txt { width: 100%; white-space: pre-wrap; word-break: break-all; }
+.p-row { align-items: stretch; }
+.p-cell { border: 1px solid #000; font-size: 12px; padding: 2px; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+.p-row-head .p-cell { background: #f8fafc; font-weight: bold; }
+.p-row-group .p-cell { justify-content: flex-start; padding-left: 6px; font-weight: bold; background: #eef2f7; }
+.p-row-sub .p-cell, .p-row-total .p-cell { font-weight: bold; background: #f1f5f9; }
+.preview-page-thumb { position: relative; }
+.preview-page-thumb .p-pg { position: absolute; left: 0; top: 0; }
+
 /* ============================================
    Preview Pages
    ============================================ */
 .preview-pages {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
     gap: 15px;
     max-height: 500px;
     overflow-y: auto;
