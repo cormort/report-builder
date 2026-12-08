@@ -56,7 +56,9 @@ class ReportBuilder {
             offX: 0, offY: 0,
             condFormat: 'none',
             watermark: '',
-            groupField: ''
+            groupField: '',
+            groupPageBreak: false,
+            padRows: false
         };
     }
 
@@ -711,10 +713,12 @@ class ReportBuilder {
                 <div class="form-group"><label class="form-label">紙張</label><select class="form-control" id="prop-size"><option value="a4" ${this.state.cfg.size === 'a4' ? 'selected' : ''}>A4</option><option value="a5" ${this.state.cfg.size === 'a5' ? 'selected' : ''}>A5</option></select></div>
                 <div class="form-group"><label class="form-label">方向</label><select class="form-control" id="prop-orient"><option value="landscape" ${this.state.cfg.orient === 'landscape' ? 'selected' : ''}>橫向</option><option value="portrait" ${this.state.cfg.orient === 'portrait' ? 'selected' : ''}>直向</option></select></div>
                 <div class="form-group"><label class="form-label">模式</label><select class="form-control" id="prop-mode"><option value="single" ${this.state.cfg.mode === 'single' ? 'selected' : ''}>單頁</option><option value="group" ${this.state.cfg.mode === 'group' ? 'selected' : ''}>自動分頁</option></select></div>
+                <div class="form-group"><label class="form-label">列印控制（自動分頁模式）</label><label style="display:block;font-size:12px"><input type="checkbox" id="prop-groupPageBreak" ${this.state.cfg.groupPageBreak ? 'checked' : ''}> 每組從新頁開始</label><label style="display:block;font-size:12px"><input type="checkbox" id="prop-padRows" ${this.state.cfg.padRows ? 'checked' : ''}> 補足空行到頁尾</label></div>
                 <div class="form-group"><label class="form-label">全域偏移</label><div class="form-row"><input class="form-control" type="number" id="prop-offX" placeholder="X" value="${this.state.cfg.offX}"><input class="form-control" type="number" id="prop-offY" placeholder="Y" value="${this.state.cfg.offY}"></div></div>`;
             props.querySelector('#prop-size').addEventListener('change', (e) => { this.state.cfg.size = e.target.value; this.updateCanvasSize(); this.saveState(); });
             props.querySelector('#prop-orient').addEventListener('change', (e) => { this.state.cfg.orient = e.target.value; this.updateCanvasSize(); this.saveState(); });
             props.querySelector('#prop-mode').addEventListener('change', (e) => { this.state.cfg.mode = e.target.value; this.render(); this.saveState(); });
+            ['groupPageBreak', 'padRows'].forEach(key => props.querySelector('#prop-' + key).addEventListener('change', (e) => { this.state.cfg[key] = e.target.checked; this.saveState(); }));
             props.querySelector('#prop-offX').addEventListener('change', (e) => { const v = parseInt(e.target.value, 10); if (!isNaN(v)) { this.state.cfg.offX = v; this.render(); this.saveState(); } });
             props.querySelector('#prop-offY').addEventListener('change', (e) => { const v = parseInt(e.target.value, 10); if (!isNaN(v)) { this.state.cfg.offY = v; this.render(); this.saveState(); } });
             return;
@@ -752,9 +756,13 @@ class ReportBuilder {
             bindNum('#prop-h', 'h', 'change', 0);
         } else {
             let html = `<div class="form-group"><label class="form-label">表頭高 (0=隱藏)</label><input class="form-control" type="number" min="0" id="prop-headH" value="${item.headH}"></div><div class="form-label" style="margin-top:10px">欄位名稱</div>`;
-            item.cols.forEach((col, i) => html += `<div class="form-row" style="margin-top:5px;align-items:center"><input class="form-control prop-col" data-idx="${i}" value="${escapeHtml(col)}" placeholder="${item.fields[i] ? '[' + escapeHtml(item.fields[i]) + ']' : ''}"><label style="white-space:nowrap;font-size:12px"><input type="checkbox" class="prop-sum" data-idx="${i}" ${item.sum?.[i] ? 'checked' : ''}> 加總</label></div>`);
-            html += `<p class="hint-text">勾選「加總」會在表尾產生合計列；搭配「分組小計」會在每組後產生小計列</p>`;
+            item.cols.forEach((col, i) => html += `<div style="margin-top:6px;padding-top:6px;border-top:1px solid var(--border)"><div class="form-row" style="align-items:center"><input class="form-control prop-col" data-idx="${i}" value="${escapeHtml(col)}" placeholder="欄名"><label style="white-space:nowrap;font-size:12px"><input type="checkbox" class="prop-sum" data-idx="${i}" ${item.sum?.[i] ? 'checked' : ''}> 加總</label></div><input class="form-control prop-field" style="margin-top:3px" data-idx="${i}" value="${escapeHtml(item.fields[i] || '')}" placeholder="資料欄位，或公式如 =決算數/預算數*100"></div>`);
+            html += `<p class="hint-text">勾選「加總」會在表尾產生合計列；搭配「分組小計」會在每組後產生小計列。公式欄的小計／合計會用加總後的數值重算（例如執行率）</p>`;
             props.innerHTML = html;
+            props.querySelectorAll('.prop-field').forEach(input => {
+                input.addEventListener('input', (e) => { item.fields[parseInt(e.target.dataset.idx, 10)] = e.target.value.trim(); this.render(); });
+                input.addEventListener('change', () => this.saveState());
+            });
             props.querySelectorAll('.prop-sum').forEach(cb => cb.addEventListener('change', (e) => { item.sum = item.sum || []; item.sum[parseInt(e.target.dataset.idx, 10)] = e.target.checked; this.saveState(); }));
             props.querySelector('#prop-headH').addEventListener('change', (e) => {
                 const v = parseInt(e.target.value, 10);
@@ -1167,21 +1175,30 @@ class ReportBuilder {
         const headEls = fixed.filter(e => e.y < cfg.splitY);
         const footEls = fixed.filter(e => e.y >= footerY);
         const tailEls = fixed.filter(e => e.y >= cfg.splitY && e.y < footerY);
-        let page, cy;
+        let page, cy, hasRows;
         const newPage = () => { page = [...headEls, ...footEls].map(item => ({ item })); pages.push(page); };
         const startRows = () => {
             cy = tbl.y;
+            hasRows = false;
             if (tbl.headH > 0) { page.push({ tbl, row: { kind: 'head', h: tbl.headH }, y: cy }); cy += tbl.headH; }
+        };
+        const padTo = limit => { // 補足空行
+            if (!cfg.padRows) return;
+            for (; cy + tbl.rowH <= limit; cy += tbl.rowH) page.push({ tbl, row: { kind: 'data', h: tbl.rowH, cells: tbl.fields.map(() => '') }, y: cy });
         };
         newPage();
         if (!tbl) { tailEls.forEach(item => page.push({ item })); return pages; }
         startRows();
         this.buildRows(tbl, data).forEach(row => {
             const need = row.kind === 'group' ? row.h + tbl.rowH : row.h; // 組頭不單獨留在頁底
-            if (cy + need > footerY) { newPage(); startRows(); }
+            const groupBreak = cfg.groupPageBreak && row.kind === 'group' && hasRows;
+            if (groupBreak || cy + need > footerY) { padTo(footerY); newPage(); startRows(); }
             page.push({ tbl, row, y: cy });
             cy += row.h;
+            hasRows = true;
         });
+        const tailH = tailEls.length ? Math.max(...tailEls.map(e => e.y + e.h)) - (tbl.y + tbl.headH + tbl.rowH) : 0;
+        padTo(footerY - tailH);
         // 報表尾（表格下方的備註）：維持與表格的相對距離，放不下就換頁
         if (tailEls.length) {
             let dy = cy - (tbl.y + tbl.headH + tbl.rowH);
@@ -1194,15 +1211,37 @@ class ReportBuilder {
         return pages;
     }
 
+    // 計算欄：「=決算數/預算數*100」；只允許欄位名、數字、+ - * / ( )
+    calc(expr, row) {
+        let s = expr.slice(1);
+        const vals = [];
+        [...this.state.fields].sort((a, b) => b.length - a.length).forEach(f => {
+            if (f && s.includes(f)) { s = s.split(f).join(`\u0001${vals.length}\u0002`); vals.push(this.num(row[f])); }
+        });
+        s = s.replace(/\u0001(\d+)\u0002/g, 'v[$1]');
+        if (!/^[\d\s.+\-*/()v[\]]*$/.test(s)) return '#公式錯誤';
+        try {
+            const n = Function('v', `return (${s})`)(vals);
+            return Number.isFinite(n) ? this.fmtNum(n) : '';
+        } catch { return '#公式錯誤'; }
+    }
+
+    cellValue(f, row) { return !f ? '' : f.startsWith('=') ? this.calc(f, row) : row[f] ?? ''; }
+
     buildRows(tbl, data) {
         const sumIdx = tbl.fields.map((_, i) => i).filter(i => tbl.sum?.[i]);
         const labelIdx = tbl.fields.findIndex((_, i) => !sumIdx.includes(i));
-        const detail = r => ({ kind: 'data', h: tbl.rowH, cells: tbl.fields.map(f => (f ? r[f] ?? '' : '')) });
-        const total = (kind, label, rows) => ({
-            kind, h: tbl.rowH,
-            cells: tbl.fields.map((f, i) => i === labelIdx ? label
-                : sumIdx.includes(i) ? this.fmtNum(rows.reduce((a, r) => a + this.num(r[f]), 0)) : '')
-        });
+        const detail = r => ({ kind: 'data', h: tbl.rowH, cells: tbl.fields.map(f => this.cellValue(f, r)) });
+        const total = (kind, label, rows) => {
+            // 公式欄用加總後的各欄重算（比率不能直接相加）
+            const agg = Object.fromEntries(this.state.fields.map(k => [k, rows.reduce((a, r) => a + this.num(r[k]), 0)]));
+            return {
+                kind, h: tbl.rowH,
+                cells: tbl.fields.map((f, i) => i === labelIdx ? label
+                    : !sumIdx.includes(i) ? ''
+                    : f?.startsWith('=') ? this.calc(f, agg) : this.fmtNum(agg[f] ?? 0))
+            };
+        };
         const gf = this.state.cfg.groupField;
         const out = [];
         if (gf) {
@@ -1326,6 +1365,30 @@ class ReportBuilder {
         return el;
     }
 
+    // 匯出 Excel：表格的排版結果（含組頭、小計、合計）；SheetJS 社群版不支援框線／底色
+    exportExcel() {
+        const tbl = this.state.els.find(e => e.type === 'table');
+        if (!tbl) { alert('請先插入表格'); return; }
+        const n = tbl.fields.length;
+        const aoa = [], merges = [];
+        const span = r => { if (n > 1) merges.push({ s: { r, c: 0 }, e: { r, c: n - 1 } }); };
+        const title = this.state.els.find(e => e.type === 'title');
+        if (title) { span(aoa.length); aoa.push([title.txt]); }
+        aoa.push(tbl.fields.map((f, i) => tbl.cols[i] || f));
+        const toCell = v => { const s = String(v ?? '').trim(); return /^-?[\d,]+(\.\d+)?$/.test(s) ? this.num(s) : s; };
+        this.buildRows(tbl, this.state.data).forEach(row => {
+            if (row.kind === 'group') { span(aoa.length); aoa.push([row.text]); }
+            else aoa.push(row.cells.map(toCell));
+        });
+        const ws = XLSX.utils.aoa_to_sheet(aoa);
+        ws['!merges'] = merges;
+        ws['!cols'] = tbl.colW.map(w => ({ wpx: w }));
+        Object.keys(ws).forEach(k => { if (k[0] !== '!' && ws[k].t === 'n') ws[k].z = Number.isInteger(ws[k].v) ? '#,##0' : '#,##0.00'; });
+        const wb = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(wb, ws, '報表');
+        XLSX.writeFile(wb, `report-${Date.now()}.xlsx`);
+    }
+
     async downloadPdf() {
         const { cfg } = this.state;
         const { jsPDF } = window.jspdf;
@@ -1361,6 +1424,7 @@ function saveProject() { app.saveProject(); }
 function loadProject() { app.loadProject(); }
 function printDoc() { app.printDoc(); }
 function downloadPdf() { app.downloadPdf(); }
+function exportExcel() { app.exportExcel(); }
 function addEl(type, txt, x, y, w, h, fs, fw, bg, br) { return app.addElement(type, txt, x, y, w, h, fs, fw, bg, br); }
 function addTable() { app.addTable(); }
 function dupEl() { app.duplicateElement(); }
