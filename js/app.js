@@ -809,7 +809,7 @@ class ReportBuilder {
         try {
             // CSV 用 raw:true 當純文字讀（不把 1-2、3/4 推成日期）；SheetJS 仍處理引號內的逗號（如 "1,234"）
             const workbook = /\.csv$/i.test(file.name)
-                ? XLSX.read(await file.text(), { type: 'string', raw: true })
+                ? XLSX.read(this.decodeText(await file.arrayBuffer()), { type: 'string', raw: true })
                 : XLSX.read(await file.arrayBuffer(), { type: 'array', cellNF: true }); // cellNF：保留各格數字格式
             const { data, formats } = this.readSheet(workbook.Sheets[workbook.SheetNames[0]]);
             if (data.length) {
@@ -827,6 +827,12 @@ class ReportBuilder {
         } finally {
             input.value = '';
         }
+    }
+
+    // CSV 編碼：先當 UTF-8（含 BOM）解，不合法就改 Big5（繁中 Windows Excel「另存 CSV」的預設）
+    decodeText(buf) {
+        try { return new TextDecoder('utf-8', { fatal: true }).decode(buf); }
+        catch { return new TextDecoder('big5').decode(buf); }
     }
 
     // 讀第一個工作表：數值存原始值（計算不失真），另記每欄的數字格式（顯示時照 Excel 格式）
