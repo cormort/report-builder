@@ -31,6 +31,7 @@ class ReportBuilder {
             data: [],
             fields: [],
             fieldTypes: {},
+            fieldFormats: {}, // 每欄的 Excel 數字格式，顯示用
             sel: null,
             multiSel: [],
             cfg: this.defaultCfg(),
@@ -207,7 +208,13 @@ class ReportBuilder {
     handleSplitDrag(e, key, line) {
         e.preventDefault();
         const startY = e.clientY, startSplit = key === 'footerY' ? this.footerY() : this.state.cfg[key];
-        const onMove = (ev) => { this.state.cfg[key] = Math.max(0, startSplit + (ev.clientY - startY)); line.style.top = this.state.cfg[key] + 'px'; };
+        const onMove = (ev) => {
+            const v = startSplit + (ev.clientY - startY);
+            const pageH = this.state.cfg.h * PX_PER_MM;
+            // 頁首線 ≤ 頁尾線 ≤ 頁面底部，避免兩區重疊或表格排到頁外
+            this.state.cfg[key] = key === 'footerY' ? Math.min(Math.max(v, this.state.cfg.splitY), pageH) : Math.min(Math.max(v, 0), this.footerY());
+            line.style.top = this.state.cfg[key] + 'px';
+        };
         const onUp = () => { document.removeEventListener('mousemove', onMove); document.removeEventListener('mouseup', onUp); this.saveState(); };
         document.addEventListener('mousemove', onMove);
         document.addEventListener('mouseup', onUp);
@@ -307,6 +314,7 @@ class ReportBuilder {
             this.state.cfg = { ...this.defaultCfg(), ...(saved.cfg || {}) };
             this.state.data = Array.isArray(saved.data) ? saved.data : [];
             this.state.fields = Array.isArray(saved.fields) ? saved.fields : [];
+            this.state.fieldFormats = saved.fieldFormats || {};
             this.state.sel = null;
             this.state.multiSel = [];
             this.syncUiFromState();
@@ -799,14 +807,15 @@ class ReportBuilder {
         const file = input.files[0];
         if (!file) return;
         try {
-            // CSV 也交給 SheetJS，處理引號內的逗號（如 "1,234"）；raw:false 保留 Excel 顯示格式
+            // CSV 用 raw:true 當純文字讀（不把 1-2、3/4 推成日期）；SheetJS 仍處理引號內的逗號（如 "1,234"）
             const workbook = /\.csv$/i.test(file.name)
-                ? XLSX.read(await file.text(), { type: 'string' })
-                : XLSX.read(await file.arrayBuffer(), { type: 'array' });
-            const data = XLSX.utils.sheet_to_json(workbook.Sheets[workbook.SheetNames[0]], { defval: '', raw: false });
-            if (data && data.length) {
+                ? XLSX.read(await file.text(), { type: 'string', raw: true })
+                : XLSX.read(await file.arrayBuffer(), { type: 'array', cellNF: true }); // cellNF：保留各格數字格式
+            const { data, formats } = this.readSheet(workbook.Sheets[workbook.SheetNames[0]]);
+            if (data.length) {
                 this.state.data = data;
                 this.state.fields = Object.keys(data[0]);
+                this.state.fieldFormats = formats;
                 this.detectFieldTypes();
                 this.renderFields();
                 this.updateDataInfo();
@@ -820,6 +829,36 @@ class ReportBuilder {
         }
     }
 
+    // 讀第一個工作表：數值存原始值（計算不失真），另記每欄的數字格式（顯示時照 Excel 格式）
+    readSheet(ws) {
+        if (!ws?.['!ref']) return { data: [], formats: {} };
+        const range = XLSX.utils.decode_range(ws['!ref']);
+        const at = (r, c) => ws[XLSX.utils.encode_cell({ r, c })];
+        const names = [], seen = {};
+        for (let c = range.s.c; c <= range.e.c; c++) { // 欄名規則同 sheet_to_json：空白為 __EMPTY，重複加 _1、_2
+            const h = at(range.s.r, c);
+            const base = String(h?.w ?? h?.v ?? '') || '__EMPTY';
+            names.push(seen[base] ? `${base}_${seen[base]++}` : (seen[base] = 1, base));
+        }
+        const data = [], formats = {};
+        for (let r = range.s.r + 1; r <= range.e.r; r++) {
+            const row = {};
+            let filled = false;
+            names.forEach((name, i) => {
+                const cell = at(r, range.s.c + i);
+                row[name] = '';
+                if (!cell || cell.v === undefined || cell.v === null || cell.v === '') return;
+                filled = true;
+                if (cell.t === 'n') {
+                    row[name] = cell.v;
+                    if (cell.z && !(name in formats)) formats[name] = cell.z;
+                } else row[name] = cell.w ?? String(cell.v);
+            });
+            if (filled) data.push(row);
+        }
+        return { data, formats };
+    }
+
     importJson() {
         try {
             const text = document.getElementById('json-input').value;
@@ -827,6 +866,7 @@ class ReportBuilder {
             if (!Array.isArray(data) || !data.length) { alert('請輸入有效的 JSON 陣列'); return; }
             this.state.data = data;
             this.state.fields = Object.keys(data[0]);
+            this.state.fieldFormats = {};
             this.detectFieldTypes();
             this.renderFields();
             this.updateDataInfo();
@@ -877,6 +917,7 @@ class ReportBuilder {
         this.state.data = [];
         this.state.fields = [];
         this.state.fieldTypes = {};
+        this.state.fieldFormats = {};
         this.state.cfg.groupField = '';
         this.dom.dataInfo?.classList.add('hidden');
         this.dom.fieldList.innerHTML = '';
@@ -1023,6 +1064,7 @@ class ReportBuilder {
                 this.state.cfg = { ...this.defaultCfg(), ...(project.cfg || {}) };
                 this.state.data = Array.isArray(project.data) ? project.data : [];
                 this.state.fields = Array.isArray(project.fields) ? project.fields : [];
+                this.state.fieldFormats = project.fieldFormats || {};
                 this.state.sel = null;
                 this.state.multiSel = [];
                 this.syncUiFromState();
@@ -1056,6 +1098,7 @@ class ReportBuilder {
             this.state.data = [{ 品名: '商品A' }];
         }
         this.state.fields = Object.keys(this.state.data[0] || {});
+        this.state.fieldFormats = {};
         this.detectFieldTypes();
         this.renderFields();
         this.updateDataInfo();
@@ -1153,6 +1196,7 @@ class ReportBuilder {
             });
         }
         this.state.fields = Object.keys(this.state.data[0]);
+        this.state.fieldFormats = {};
         this.detectFieldTypes();
         this.renderFields();
         this.updateDataInfo();
@@ -1167,7 +1211,10 @@ class ReportBuilder {
     // Print & PDF
     // ============================================
     // 排版：把版面 + 資料展開成「每頁有哪些東西、放在哪」，列印 / PDF / 預覽共用
-    footerY() { return this.state.cfg.footerY ?? this.state.cfg.h * PX_PER_MM - 40; }
+    footerY() {
+        const pageH = this.state.cfg.h * PX_PER_MM;
+        return Math.min(this.state.cfg.footerY ?? pageH - 40, pageH); // 換成較短的紙張/方向後不超出頁面
+    }
 
     num(v) { return parseFloat(String(v ?? '').replace(/,/g, '')) || 0; }
 
@@ -1182,9 +1229,10 @@ class ReportBuilder {
         const pages = [];
         const footerY = this.footerY();
         const tbl = els.find(e => e.type === 'table'); // ponytail: 只排第一個表格，多表格等有需求再加
-        const headEls = fixed.filter(e => e.y < cfg.splitY);
+        const splitY = Math.min(cfg.splitY, footerY); // 三區不重疊
+        const headEls = fixed.filter(e => e.y < splitY);
         const footEls = fixed.filter(e => e.y >= footerY);
-        const tailEls = fixed.filter(e => e.y >= cfg.splitY && e.y < footerY);
+        const tailEls = fixed.filter(e => e.y >= splitY && e.y < footerY);
         let page, cy, hasRows;
         const newPage = () => { page = [...headEls, ...footEls].map(item => ({ item })); pages.push(page); };
         const startRows = () => {
@@ -1221,10 +1269,10 @@ class ReportBuilder {
         return pages;
     }
 
-    // 計算欄：「=決算數/預算數*100」；遞迴下降解析器，不依賴 Function/eval
-    calc(expr, row) {
+    // 計算欄：「=決算數/預算數*100」；遞迴下降解析器，不依賴 Function/eval；回傳數字，公式錯誤回傳 null
+    evalExpr(expr, row) {
         let s = expr.slice(1).trim();
-        if (!s) return '#公式錯誤';
+        if (!s) return null;
         const vals = [];
         [...this.state.fields].sort((a, b) => b.length - a.length).forEach(f => {
             if (f && s.includes(f)) { s = s.split(f).join(`\u0001${vals.length}\u0002`); vals.push(this.num(row[f])); }
@@ -1235,13 +1283,13 @@ class ReportBuilder {
         while (idx < s.length) {
             tokenRe.lastIndex = idx;
             const m = tokenRe.exec(s);
-            if (!m) return '#公式錯誤';
+            if (!m) return null;
             if (m[2] !== undefined) tokens.push({ t: 'num', v: vals[Number(m[2])] });
             else if (m[3] !== undefined) tokens.push({ t: 'num', v: Number(m[3]) });
             else tokens.push({ t: m[4] });
             idx = tokenRe.lastIndex;
         }
-        if (!tokens.length) return '#公式錯誤';
+        if (!tokens.length) return null;
         let pos = 0;
         const parsePrimary = () => {
             const tok = tokens[pos];
@@ -1281,26 +1329,41 @@ class ReportBuilder {
         };
         try {
             const n = parseExpr();
-            if (pos !== tokens.length) return '#公式錯誤';
-            return Number.isFinite(n) ? this.fmtNum(n) : '';
-        } catch { return '#公式錯誤'; }
+            if (pos !== tokens.length) return null;
+            return n;
+        } catch { return null; }
     }
 
-    cellValue(f, row) { return !f ? '' : f.startsWith('=') ? this.calc(f, row) : row[f] ?? ''; }
+    // 原始值（計算、匯出用）：公式欄為數字或 null
+    rawValue(f, row) { return !f ? '' : f.startsWith('=') ? this.evalExpr(f, row) : row[f] ?? ''; }
+
+    // 顯示值：公式欄與小計/合計用千分位；匯入的數值照該欄原本的 Excel 數字格式
+    display(f, v, isTotal = false) {
+        if (v === null) return '#公式錯誤';
+        if (typeof v !== 'number') return v;
+        if (!Number.isFinite(v)) return '';
+        if (isTotal || f?.startsWith('=')) return this.fmtNum(v);
+        const z = this.state.fieldFormats?.[f];
+        return z && z !== 'General' ? XLSX.SSF.format(z, v) : String(v);
+    }
+
+    cellValue(f, row) { return this.display(f, this.rawValue(f, row)); }
 
     buildRows(tbl, data) {
         const sumIdx = tbl.fields.map((_, i) => i).filter(i => tbl.sum?.[i]);
         const labelIdx = tbl.fields.findIndex((_, i) => !sumIdx.includes(i));
-        const detail = r => ({ kind: 'data', h: tbl.rowH, cells: tbl.fields.map(f => this.cellValue(f, r)) });
+        // vals 是原始值（匯出 Excel 用），cells 是顯示字串
+        const detail = r => {
+            const vals = tbl.fields.map(f => this.rawValue(f, r));
+            return { kind: 'data', h: tbl.rowH, vals, cells: vals.map((v, i) => this.display(tbl.fields[i], v)) };
+        };
         const total = (kind, label, rows) => {
             // 公式欄用加總後的各欄重算（比率不能直接相加）
             const agg = Object.fromEntries(this.state.fields.map(k => [k, rows.reduce((a, r) => a + this.num(r[k]), 0)]));
-            return {
-                kind, h: tbl.rowH,
-                cells: tbl.fields.map((f, i) => i === labelIdx ? label
-                    : !sumIdx.includes(i) ? ''
-                    : f?.startsWith('=') ? this.calc(f, agg) : this.fmtNum(agg[f] ?? 0))
-            };
+            const vals = tbl.fields.map((f, i) => i === labelIdx ? label
+                : !sumIdx.includes(i) ? ''
+                : f?.startsWith('=') ? this.evalExpr(f, agg) : agg[f] ?? 0);
+            return { kind, h: tbl.rowH, vals, cells: vals.map((v, i) => this.display(tbl.fields[i], v, true)) };
         };
         const gf = this.state.cfg.groupField;
         const out = [];
@@ -1387,7 +1450,7 @@ class ReportBuilder {
         const justifyMap = { center: 'center', right: 'flex-end', left: 'flex-start' };
         div.style.justifyContent = justifyMap[item.align] || 'center';
         let value;
-        if (item.type === 'field') value = data[item.txt] ?? '';
+        if (item.type === 'field') value = this.cellValue(item.txt, data);
         else if (item.type === 'formula') value = this.evaluateFormula(item.txt);
         else value = vars(item.txt);
         const formatClass = this.applyConditionalFormat(value, this.state.cfg.condFormat);
@@ -1437,19 +1500,35 @@ class ReportBuilder {
         if (title) { span(aoa.length); aoa.push([title.txt]); }
         aoa.push(tbl.fields.map((f, i) => tbl.cols[i] || f));
         const numRe = /^[+-]?(\d{1,3}(,\d{3})+|\d+)(\.\d+)?$/;
-        const toCell = v => {
+        const commaFmt = n => Number.isInteger(n) ? '#,##0' : '#,##0.00';
+        // 回傳 [值, 數字格式]。千分位只給公式欄、小計/合計、原本就帶千分位的值；
+        // 匯入的數值沿用原 Excel 格式；年度、統編等不帶逗號的整數維持一般格式
+        const toCell = (v, f, isTotal) => {
+            if (v === null) return ['#公式錯誤'];
+            if (typeof v === 'number') {
+                if (!Number.isFinite(v)) return [''];
+                return [v, isTotal || f?.startsWith('=') ? commaFmt(v) : this.state.fieldFormats?.[f]];
+            }
             const s = String(v ?? '').trim();
-            if (!s || /^[+-]?0\d+$/.test(s)) return s; // 保留前導零（代碼/統編/郵遞區號）
-            return numRe.test(s) ? this.num(s) : s;
+            if (!numRe.test(s) || /^[+-]?0\d+$/.test(s)) return [s]; // 保留前導零（代碼/郵遞區號）
+            const n = this.num(s);
+            return [n, s.includes(',') ? commaFmt(n) : undefined];
         };
+        const fmts = []; // fmts[列][欄] = 數字格式，與 aoa 同位置
         this.buildRows(tbl, this.state.data).forEach(row => {
-            if (row.kind === 'group') { span(aoa.length); aoa.push([row.text]); }
-            else aoa.push(row.cells.map(toCell));
+            if (row.kind === 'group') { span(aoa.length); aoa.push([row.text]); return; }
+            const isTotal = row.kind === 'sub' || row.kind === 'total';
+            const cells = row.vals.map((v, i) => toCell(v, tbl.fields[i], isTotal));
+            fmts[aoa.length] = cells.map(c => c[1]);
+            aoa.push(cells.map(c => c[0]));
         });
         const ws = XLSX.utils.aoa_to_sheet(aoa);
         ws['!merges'] = merges;
         ws['!cols'] = tbl.colW.map(w => ({ wpx: w }));
-        Object.keys(ws).forEach(k => { if (k[0] !== '!' && ws[k].t === 'n') ws[k].z = Number.isInteger(ws[k].v) ? '#,##0' : '#,##0.00'; });
+        fmts.forEach((row, r) => row?.forEach((z, c) => {
+            const cell = ws[XLSX.utils.encode_cell({ r, c })];
+            if (z && cell?.t === 'n') cell.z = z;
+        }));
         const wb = XLSX.utils.book_new();
         XLSX.utils.book_append_sheet(wb, ws, '報表');
         XLSX.writeFile(wb, `report-${Date.now()}.xlsx`);
