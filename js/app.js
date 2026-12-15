@@ -1010,7 +1010,7 @@ class ReportBuilder {
         if (!file) return;
         try {
             const buffer = await file.arrayBuffer();
-            const pdf = await pdfjsLib.getDocument(buffer).promise;
+            const pdf = await pdfjsLib.getDocument({ data: buffer, isEvalSupported: false }).promise;
             const page = await pdf.getPage(1);
             const viewport = page.getViewport({ scale: 2.0 });
             const canvas = document.createElement('canvas');
